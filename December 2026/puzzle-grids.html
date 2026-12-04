@@ -178,7 +178,7 @@ let storageOK = true;
 let dirHandle = null, dirReady = false, writeTimer = null;
 function load(k, fallback){ try{ const v = localStorage.getItem(KEY+":"+k); return v ? JSON.parse(v) : fallback; }catch(e){ storageOK=false; return fallback; } }
 function store(k, v){
-  if(k !== "tab") scheduleWrite();
+  if(k.startsWith("board:") || k === "saves") scheduleWrite();
   try{ localStorage.setItem(KEY+":"+k, JSON.stringify(v)); return true; }catch(e){ storageOK=false; return false; }
 }
 function blank(){ return {nums:{}, colors:{}}; }
@@ -197,7 +197,7 @@ function timeStr(d){ return d.toLocaleTimeString([], {hour:"2-digit", minute:"2-
 
 /* ---------- state ---------- */
 let tool = "type";
-let color = "#fde047";
+let color = load("color", "#fde047");
 let sel = new Set();
 let anchor = null;
 let fresh = true;
@@ -386,7 +386,7 @@ document.addEventListener("keydown", e=>{
 
 /* ---------- tools & colours ---------- */
 function setTool(t){
-  tool = t;
+  tool = t; store("tool", t);
   document.getElementById("toolType").setAttribute("aria-pressed", t==="type");
   document.getElementById("toolPaint").setAttribute("aria-pressed", t==="paint");
   board.classList.toggle("paint", t==="paint");
@@ -421,7 +421,7 @@ function renderSwatches(){
   custom.appendChild(inp);
 }
 function pickColor(val, live){
-  color = val;
+  color = val; store("color", val);
   if(tool==="type" && sel.size){
     const before = snap(); for(const k of sel){ const [r,c]=k.split(",").map(Number); fillCell(r,c); } commit(before);
   }
@@ -563,7 +563,7 @@ document.getElementById("folderBtn").onclick = ()=>connectFolder(dirReady || !di
   updateFolderUI();
 })();
 
-setTool("type");
+setTool(load("tool", "type") === "paint" ? "paint" : "type");
 renderSwatches();
 render();
 setStatus(storageOK ? "Work saves automatically" : "Your browser blocked saving: use Export file to keep your work", !storageOK);

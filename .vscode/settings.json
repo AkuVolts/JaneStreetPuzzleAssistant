@@ -1,0 +1,12 @@
+{
+  // Live Server reloads the page on every file change. The page writes its
+  // drafts file after each edit, so ignore it or the page keeps reloading.
+  "liveServer.settings.ignoreFiles": [
+    ".vscode/**",
+    "**/*.scss",
+    "**/*.sass",
+    "**/*.ts",
+    "**/drafts/**",
+    "**/puzzle-grids-drafts.json"
+  ]
+}
