@@ -119,6 +119,8 @@ kbd{font:11px ui-monospace,monospace;border:1px solid var(--line);border-bottom-
         <button class="btn" id="importBtn">Import file</button>
         <input type="file" id="importFile" accept="application/json,.json" hidden>
       </div>
+      <button class="btn" id="folderBtn" style="width:100%;margin-top:10px"></button>
+      <p class="hint" id="folderHint"></p>
     </section>
   </aside>
 </main>
@@ -173,8 +175,12 @@ function prepare(g){
 /* ---------- storage ---------- */
 const KEY = "puzzle-grids:v1";
 let storageOK = true;
+let dirHandle = null, dirReady = false, writeTimer = null;
 function load(k, fallback){ try{ const v = localStorage.getItem(KEY+":"+k); return v ? JSON.parse(v) : fallback; }catch(e){ storageOK=false; return fallback; } }
-function store(k, v){ try{ localStorage.setItem(KEY+":"+k, JSON.stringify(v)); return true; }catch(e){ storageOK=false; return false; } }
+function store(k, v){
+  if(k !== "tab") scheduleWrite();
+  try{ localStorage.setItem(KEY+":"+k, JSON.stringify(v)); return true; }catch(e){ storageOK=false; return false; }
+}
 function blank(){ return {nums:{}, colors:{}}; }
 let states = GRIDS.map((_,i)=>clean(load("board:"+i, blank())));
 let saves = load("saves", []);
@@ -468,15 +474,15 @@ function saveNamed(){
   const name = inp.value.trim() || `Grid ${cur+1} – ${now.toLocaleDateString([], {month:"short", day:"numeric"})} ${timeStr(now)}`;
   saves.push({id: now.getTime().toString(36)+Math.random().toString(36).slice(2,6), grid: cur, name, time: now.getTime(), state: JSON.parse(snap())});
   const ok = store("saves", saves);
+  if(dirHandle && !dirReady) connectFolder(false);
   inp.value = ""; renderSaves();
   setStatus(ok ? `Saved “${name}”` : "Your browser blocked saving: use Export file to keep your work", !ok);
 }
 
 /* ---------- export / import ---------- */
 document.getElementById("exportBtn").onclick = ()=>{
-  const data = {app:"puzzle-grids", version:1, exported:new Date().toISOString(), boards:states, saves};
   const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([JSON.stringify(data,null,1)], {type:"application/json"}));
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(backupData(),null,1)], {type:"application/json"}));
   a.download = `puzzle-grids-${new Date().toISOString().slice(0,10)}.json`;
   a.click(); setTimeout(()=>URL.revokeObjectURL(a.href), 1000);
 };
@@ -491,6 +497,71 @@ document.getElementById("importFile").onchange = async e=>{
   for(const s of (data.saves||[])) if(s && !ids.has(s.id) && s.grid < GRIDS.length) saves.push(s);
   store("saves", saves); render(); setStatus("Imported " + f.name);
 };
+
+function backupData(){ return {app:"puzzle-grids", version:1, exported:new Date().toISOString(), boards:states, saves}; }
+
+/* ---------- drafts folder: writes every change to a file in a folder you pick (Chrome/Edge only) ---------- */
+const FS_OK = "showDirectoryPicker" in window;
+const DRAFT_FILE = "puzzle-grids-drafts.json";
+function idb(){ return new Promise((res,rej)=>{ const r=indexedDB.open("puzzle-grids",1); r.onupgradeneeded=()=>r.result.createObjectStore("kv"); r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error); }); }
+async function idbGet(k){ try{ const db=await idb(); return await new Promise(res=>{ const q=db.transaction("kv").objectStore("kv").get(k); q.onsuccess=()=>res(q.result); q.onerror=()=>res(undefined); }); }catch(e){ return undefined; } }
+async function idbSet(k,v){ try{ const db=await idb(); await new Promise(res=>{ const t=db.transaction("kv","readwrite"); t.objectStore("kv").put(v,k); t.oncomplete=res; t.onerror=res; }); }catch(e){} }
+
+async function connectFolder(pick){
+  try{
+    if(pick || !dirHandle){
+      dirHandle = await window.showDirectoryPicker({id:"puzzle-drafts", mode:"readwrite"});
+      await idbSet("dir", dirHandle);
+    } else if(await dirHandle.requestPermission({mode:"readwrite"}) !== "granted"){ updateFolderUI(); return; }
+    dirReady = true;
+    await readFolder(); await writeFolder();
+    setStatus("Drafts are being written to the folder “" + dirHandle.name + "”");
+  }catch(e){ if(e.name !== "AbortError") setStatus("Couldn't use that folder: " + e.message, true); }
+  updateFolderUI();
+}
+async function readFolder(){
+  try{
+    const f = await (await dirHandle.getFileHandle(DRAFT_FILE)).getFile();
+    const data = JSON.parse(await f.text());
+    const ids = new Set(saves.map(s=>s.id)); let added = 0;
+    for(const s of (data.saves||[])) if(s && !ids.has(s.id) && s.grid < GRIDS.length){ saves.push(s); added++; }
+    if(added){ try{ localStorage.setItem(KEY+":saves", JSON.stringify(saves)); }catch(e){} renderSaves(); }
+  }catch(e){ if(e.name !== "NotFoundError") console.warn(e); }
+}
+function scheduleWrite(){ if(!dirReady) return; clearTimeout(writeTimer); writeTimer = setTimeout(writeFolder, 400); }
+async function writeFolder(){
+  if(!dirReady) return;
+  try{
+    const w = await (await dirHandle.getFileHandle(DRAFT_FILE, {create:true})).createWritable();
+    await w.write(JSON.stringify(backupData(), null, 1)); await w.close();
+  }catch(e){ dirReady = false; updateFolderUI(); setStatus("Lost access to the drafts folder: click Reconnect", true); }
+}
+function updateFolderUI(){
+  const btn = document.getElementById("folderBtn"), hint = document.getElementById("folderHint");
+  if(!FS_OK){ btn.hidden = true; hint.textContent = "To also keep drafts as a file in a folder, open this page in Chrome or Edge."; return; }
+  hint.textContent = "";
+  if(dirReady){
+    btn.textContent = "Change folder";
+    hint.append("Every change is also written to ", Object.assign(document.createElement("b"), {textContent: dirHandle.name + "/" + DRAFT_FILE}), ".");
+  } else if(dirHandle){
+    btn.textContent = "Reconnect “" + dirHandle.name + "”";
+    hint.textContent = "The browser needs your OK again before it writes to this folder. Saving also asks.";
+  } else {
+    btn.textContent = "Keep drafts in a folder…";
+    hint.textContent = "Pick a folder (such as the project's drafts folder) to also write your work there as a file.";
+  }
+}
+document.getElementById("folderBtn").onclick = ()=>connectFolder(dirReady || !dirHandle);
+(async ()=>{
+  updateFolderUI();
+  if(!FS_OK) return;
+  dirHandle = await idbGet("dir") || null;
+  if(dirHandle){
+    try{ dirReady = (await dirHandle.queryPermission({mode:"readwrite"})) === "granted"; }catch(e){ dirReady = false; }
+    if(dirReady) await readFolder();
+  }
+  updateFolderUI();
+})();
 
 setTool("type");
 renderSwatches();
